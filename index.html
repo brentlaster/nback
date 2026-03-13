@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="N-Back" />
+  <title>N-Back Cognitive Training</title>
+  <link rel="manifest" href="data:application/json,%7B%22name%22%3A%22N-Back%20Training%22%2C%22short_name%22%3A%22N-Back%22%2C%22start_url%22%3A%22.%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%230a0e17%22%2C%22theme_color%22%3A%22%230a0e17%22%7D" />
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.5/babel.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+    html, body { margin: 0; padding: 0; background: #0a0e17; overflow-x: hidden; }
+    body { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+    @keyframes fadeSlideIn { from { opacity:0; transform:translateY(16px); } to { opacity:1; transform:translateY(0); }}
+    @keyframes pulse { 0%,100% { box-shadow: 0 0 20px rgba(77,141,255,0.2); } 50% { box-shadow: 0 0 40px rgba(77,141,255,0.5); }}
+    @keyframes stimPop { from { transform:scale(0.7); opacity:0; } to { transform:scale(1); opacity:1; }}
+    @keyframes flashCorrect { 0% { box-shadow: 0 0 0 rgba(0,229,160,0); } 50% { box-shadow: 0 0 60px rgba(0,229,160,0.3); } 100% { box-shadow: 0 0 0 rgba(0,229,160,0); }}
+    @keyframes flashWrong { 0% { box-shadow: 0 0 0 rgba(255,59,111,0); } 50% { box-shadow: 0 0 60px rgba(255,59,111,0.3); } 100% { box-shadow: 0 0 0 rgba(255,59,111,0); }}
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback } = React;
+
+    const GRID_SIZE = 3;
+    // 6 maximally-distinct hues: blue, red, green, yellow, purple, cyan
+    const COLORS = ["#3366FF","#FF2244","#22CC66","#FFD500","#AA44FF","#00CCCC"];
+    const LETTERS = ["A","B","C","D","E","F","G","H","K","L","M","Q","R","S","T"];
+    const MATCH_CHANCE = 0.33;
+    const MAX_STREAK = 2; // never repeat same value more than this many times in a row
+
+    const MODES = [
+      { id:"pos", label:"Position", desc:"Match grid position", elements:["position"] },
+      { id:"pos-color", label:"Position + Color", desc:"Match position and color", elements:["position","color"] },
+      { id:"pos-audio", label:"Position + Audio", desc:"Match position and spoken letter", elements:["position","audio"] },
+      { id:"pos-color-audio", label:"All Three", desc:"Position, color, and audio", elements:["position","color","audio"] },
+    ];
+
+    // Check if the last MAX_STREAK items all have the same value for a key
+    function wouldStreak(seq, i, key, val) {
+      if (i < MAX_STREAK) return false;
+      for (let k = 1; k <= MAX_STREAK; k++) {
+        if (seq[i - k][key] !== val) return false;
+      }
+      return true; // all previous MAX_STREAK entries match val → reject
+    }
+
+    function pickRandom(arr, exclude, seq, i, key) {
+      const candidates = arr.filter(v => v !== exclude && !wouldStreak(seq, i, key, v));
+      if (candidates.length === 0) {
+        // fallback: at least avoid the n-back match
+        const fallback = arr.filter(v => v !== exclude);
+        return fallback[Math.floor(Math.random() * fallback.length)];
+      }
+      return candidates[Math.floor(Math.random() * candidates.length)];
+    }
+
+    function generateSequence(length, nLevel, elements) {
+      const positions = Array.from({length: GRID_SIZE * GRID_SIZE}, (_, i) => i);
+      const seq = [];
+      for (let i = 0; i < length; i++) {
+        const item = {};
+        elements.forEach((el) => {
+          // Decide if this turn is an intentional n-back match
+          const isMatch = i >= nLevel && Math.random() < MATCH_CHANCE;
+          if (el === "position") {
+            if (isMatch) {
+              item.pos = seq[i - nLevel].pos;
+            } else {
+              const exclude = i >= nLevel ? seq[i - nLevel].pos : -1;
+              item.pos = pickRandom(positions, exclude, seq, i, "pos");
+            }
+          }
+          if (el === "color") {
+            if (isMatch) {
+              item.color = seq[i - nLevel].color;
+            } else {
+              const exclude = i >= nLevel ? seq[i - nLevel].color : null;
+              item.color = pickRandom(COLORS, exclude, seq, i, "color");
+            }
+          }
+          if (el === "audio") {
+            if (isMatch) {
+              item.letter = seq[i - nLevel].letter;
+            } else {
+              const exclude = i >= nLevel ? seq[i - nLevel].letter : null;
+              item.letter = pickRandom(LETTERS, exclude, seq, i, "letter");
+            }
+          }
+        });
+        if (!item.color) item.color = "#3366FF";
+        seq.push(item);
+      }
+      return seq;
+    }
+
+    function speakLetter(letter) {
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(letter);
+        u.rate = 0.9; u.pitch = 1.0; u.volume = 1.0;
+        window.speechSynthesis.speak(u);
+      }
+    }
+
+    function ResultsScreen({ results, nLevel, mode, onRestart, onAdjust }) {
+      const elements = MODES.find(m => m.id === mode).elements;
+      const elLabels = { position:"Position", color:"Color", audio:"Audio" };
+      const stats = {};
+      let overallCorrect = 0, overallTotal = 0;
+
+      elements.forEach((el) => {
+        let hits=0, misses=0, falseAlarms=0, correctRejects=0;
+        results.forEach((r) => {
+          const wasMatch = r.isMatch[el];
+          const responded = r.responses.has(el);
+          if (wasMatch && responded) hits++;
+          else if (wasMatch && !responded) misses++;
+          else if (!wasMatch && responded) falseAlarms++;
+          else correctRejects++;
+        });
+        const total = hits+misses+falseAlarms+correctRejects;
+        const correct = hits+correctRejects;
+        const pct = total > 0 ? Math.round((correct/total)*100) : 0;
+        stats[el] = { hits, misses, falseAlarms, correctRejects, pct };
+        overallCorrect += correct;
+        overallTotal += total;
+      });
+
+      const overallPct = overallTotal > 0 ? Math.round((overallCorrect/overallTotal)*100) : 0;
+      const shouldAdvance = overallPct >= 85;
+      const shouldLower = overallPct < 50 && nLevel > 1;
+
+      return (
+        <div style={{ display:"flex", flexDirection:"column", alignItems:"center",
+          gap:"28px", padding:"40px 20px", maxWidth:520, margin:"0 auto",
+          animation:"fadeSlideIn 0.5s ease" }}>
+          <div style={{ textAlign:"center" }}>
+            <div style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"14px",
+              letterSpacing:"4px", color:"#00E5A0", marginBottom:8,
+              textTransform:"uppercase" }}>Round Complete</div>
+            <div style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"56px",
+              fontWeight:700, lineHeight:1,
+              color: overallPct >= 85 ? "#00E5A0" : overallPct >= 50 ? "#FFB800" : "#FF3B6F"
+            }}>{overallPct}%</div>
+            <div style={{ fontFamily:"'Space Mono',monospace", fontSize:"13px",
+              color:"#8892a4", marginTop:4 }}>Overall Accuracy</div>
+          </div>
+
+          <div style={{ display:"grid",
+            gridTemplateColumns: elements.length > 2 ? "1fr 1fr 1fr" : elements.length > 1 ? "1fr 1fr" : "1fr",
+            gap:"12px", width:"100%" }}>
+            {elements.map((el) => {
+              const s = stats[el];
+              return (
+                <div key={el} style={{ background:"rgba(255,255,255,0.03)", borderRadius:14,
+                  border:"1px solid rgba(255,255,255,0.08)", padding:"18px 14px", textAlign:"center" }}>
+                  <div style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"11px",
+                    letterSpacing:"2px", color:"#8892a4", marginBottom:10,
+                    textTransform:"uppercase" }}>{elLabels[el]}</div>
+                  <div style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"32px", fontWeight:700,
+                    color: s.pct >= 85 ? "#00E5A0" : s.pct >= 50 ? "#FFB800" : "#FF3B6F"
+                  }}>{s.pct}%</div>
+                  <div style={{ fontFamily:"'Space Mono',monospace", fontSize:"11px",
+                    color:"#556", marginTop:8, lineHeight:1.6 }}>
+                    <div>Hits: {s.hits} · Miss: {s.misses}</div>
+                    <div>False: {s.falseAlarms} · CR: {s.correctRejects}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {(shouldAdvance || shouldLower) && (
+            <div style={{
+              background: shouldAdvance ? "rgba(0,229,160,0.08)" : "rgba(255,59,111,0.08)",
+              border: `1px solid ${shouldAdvance ? "rgba(0,229,160,0.25)" : "rgba(255,59,111,0.25)"}`,
+              borderRadius:14, padding:"16px 22px", textAlign:"center", width:"100%"
+            }}>
+              <div style={{ fontFamily:"'Space Mono',monospace", fontSize:"13px",
+                color: shouldAdvance ? "#00E5A0" : "#FF3B6F", marginBottom:10 }}>
+                {shouldAdvance
+                  ? `Great performance! Ready for ${nLevel+1}-back?`
+                  : `Consider dropping to ${nLevel-1}-back to build up.`}
+              </div>
+              <button onClick={() => onAdjust(shouldAdvance ? nLevel+1 : nLevel-1)}
+                style={{ fontFamily:"'Space Mono',monospace", fontSize:"13px",
+                  padding:"10px 28px", borderRadius:10, border:"none", cursor:"pointer",
+                  background: shouldAdvance ? "#00E5A0" : "#FF3B6F",
+                  color:"#0a0e17", fontWeight:700 }}>
+                Switch to {shouldAdvance ? nLevel+1 : nLevel-1}-Back
+              </button>
+            </div>
+          )}
+
+          <button onClick={onRestart}
+            style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"14px",
+              letterSpacing:"2px", padding:"16px 48px", borderRadius:12,
+              border:"2px solid rgba(77,141,255,0.5)", background:"transparent",
+              color:"#4D8DFF", cursor:"pointer", textTransform:"uppercase" }}>
+            Play Again
+          </button>
+        </div>
+      );
+    }
+
+    function NBackApp() {
+      const [screen, setScreen] = useState("config");
+      const [nLevel, setNLevel] = useState(2);
+      const [mode, setMode] = useState("pos");
+      const [totalTurns, setTotalTurns] = useState(20);
+      const [turnDuration, setTurnDuration] = useState(3000);
+      const [sequence, setSequence] = useState([]);
+      const [currentTurn, setCurrentTurn] = useState(0);
+      const [showStimulus, setShowStimulus] = useState(false);
+      const [responses, setResponses] = useState(new Set());
+      const [results, setResults] = useState([]);
+      const [isPaused, setIsPaused] = useState(false);
+      const [feedback, setFeedback] = useState(null);
+
+      const timerRef = useRef(null);
+      const stimTimerRef = useRef(null);
+      const feedbackTimerRef = useRef(null);
+      const turnRef = useRef(0);
+      const responsesRef = useRef(new Set());
+      const resultsRef = useRef([]);
+      const sequenceRef = useRef([]);
+
+      const currentMode = MODES.find(m => m.id === mode);
+
+      const startGame = useCallback(() => {
+        const elements = MODES.find(m => m.id === mode).elements;
+        const seq = generateSequence(totalTurns + nLevel, nLevel, elements);
+        setSequence(seq);
+        sequenceRef.current = seq;
+        setResults([]);
+        resultsRef.current = [];
+        setCurrentTurn(0);
+        turnRef.current = 0;
+        setResponses(new Set());
+        responsesRef.current = new Set();
+        setScreen("playing");
+        setShowStimulus(false);
+        setFeedback(null);
+      }, [mode, nLevel, totalTurns]);
+
+      useEffect(() => {
+        if (screen !== "playing" || isPaused) return;
+        const turn = turnRef.current;
+        const seq = sequenceRef.current;
+        if (turn >= seq.length) { setScreen("results"); return; }
+
+        setShowStimulus(true);
+        setResponses(new Set());
+        responsesRef.current = new Set();
+        setFeedback(null);
+
+        const elements = MODES.find(m => m.id === mode).elements;
+        if (elements.includes("audio") && seq[turn]?.letter) {
+          setTimeout(() => speakLetter(seq[turn].letter), 150);
+        }
+
+        stimTimerRef.current = setTimeout(() => { setShowStimulus(false); }, turnDuration * 0.7);
+
+        timerRef.current = setTimeout(() => {
+          if (turn >= nLevel) {
+            const isMatch = {};
+            elements.forEach((el) => {
+              if (el === "position") isMatch.position = seq[turn].pos === seq[turn - nLevel].pos;
+              if (el === "color") isMatch.color = seq[turn].color === seq[turn - nLevel].color;
+              if (el === "audio") isMatch.audio = seq[turn].letter === seq[turn - nLevel].letter;
+            });
+            const r = { turn, isMatch, responses: new Set(responsesRef.current) };
+            const newResults = [...resultsRef.current, r];
+            resultsRef.current = newResults;
+            setResults(newResults);
+
+            let anyWrong = false, anyRight = false;
+            elements.forEach((el) => {
+              const wasMatch = isMatch[el];
+              const responded = responsesRef.current.has(el);
+              if ((wasMatch && responded) || (!wasMatch && !responded)) anyRight = true;
+              if ((wasMatch && !responded) || (!wasMatch && responded)) anyWrong = true;
+            });
+            if (anyWrong && !anyRight) setFeedback("wrong");
+            else if (anyRight && !anyWrong) setFeedback("correct");
+            else setFeedback("partial");
+            feedbackTimerRef.current = setTimeout(() => setFeedback(null), 400);
+          }
+          const next = turn + 1;
+          turnRef.current = next;
+          setCurrentTurn(next);
+        }, turnDuration);
+
+        return () => {
+          clearTimeout(timerRef.current);
+          clearTimeout(stimTimerRef.current);
+          clearTimeout(feedbackTimerRef.current);
+        };
+      }, [screen, currentTurn, isPaused, mode, nLevel, turnDuration]);
+
+      const handleMatch = useCallback((element) => {
+        if (screen !== "playing" || turnRef.current < nLevel) return;
+        const newResp = new Set(responsesRef.current);
+        if (newResp.has(element)) newResp.delete(element);
+        else newResp.add(element);
+        responsesRef.current = newResp;
+        setResponses(new Set(newResp));
+      }, [screen, nLevel]);
+
+      const handleAdjust = (newN) => { setNLevel(newN); setScreen("config"); };
+      const activeTurn = currentTurn;
+      const currentItem = sequence[activeTurn];
+      const progress = Math.max(0, activeTurn - nLevel + 1);
+
+      // ── CONFIG SCREEN ──
+      if (screen === "config") {
+        return (
+          <div style={{ minHeight:"100vh", minHeight:"100dvh", background:"#0a0e17",
+            color:"#e0e4f0", display:"flex", flexDirection:"column",
+            alignItems:"center", justifyContent:"center",
+            padding:"30px 20px", fontFamily:"'Space Mono',monospace" }}>
+            <div style={{ maxWidth:480, width:"100%", animation:"fadeSlideIn 0.6s ease" }}>
+              <div style={{ textAlign:"center", marginBottom:40 }}>
+                <h1 style={{ fontFamily:"'Orbitron',sans-serif",
+                  fontSize:"clamp(28px,6vw,42px)", fontWeight:900, margin:0,
+                  letterSpacing:"3px",
+                  background:"linear-gradient(135deg,#4D8DFF,#00E5A0)",
+                  WebkitBackgroundClip:"text", WebkitTextFillColor:"transparent"
+                }}>N-BACK</h1>
+                <div style={{ fontSize:"12px", letterSpacing:"4px", color:"#556",
+                  marginTop:6, textTransform:"uppercase" }}>Cognitive Training</div>
+              </div>
+
+              <div style={{ marginBottom:28 }}>
+                <label style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"11px",
+                  letterSpacing:"3px", color:"#8892a4", display:"block",
+                  marginBottom:12, textTransform:"uppercase" }}>Training Mode</label>
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8 }}>
+                  {MODES.map((m) => (
+                    <button key={m.id} onClick={() => setMode(m.id)} style={{
+                      padding:"14px 12px", borderRadius:12, cursor:"pointer",
+                      border: mode===m.id ? "2px solid #4D8DFF" : "2px solid rgba(255,255,255,0.06)",
+                      background: mode===m.id ? "rgba(77,141,255,0.1)" : "rgba(255,255,255,0.02)",
+                      color: mode===m.id ? "#4D8DFF" : "#8892a4",
+                      fontFamily:"'Space Mono',monospace", textAlign:"center",
+                      transition:"all 0.2s"
+                    }}>
+                      <div style={{ fontSize:"13px", fontWeight:700 }}>{m.label}</div>
+                      <div style={{ fontSize:"10px", marginTop:4, opacity:0.7 }}>{m.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:16, marginBottom:28 }}>
+                {[
+                  { label:"N-Level", value:nLevel, color:"#4D8DFF",
+                    dec:() => setNLevel(Math.max(1,nLevel-1)),
+                    inc:() => setNLevel(Math.min(9,nLevel+1)),
+                    display: nLevel },
+                  { label:"Turns", value:totalTurns, color:"#FFB800",
+                    dec:() => setTotalTurns(Math.max(10,totalTurns-5)),
+                    inc:() => setTotalTurns(Math.min(50,totalTurns+5)),
+                    display: totalTurns },
+                  { label:"Speed", value:turnDuration, color:"#00E5A0",
+                    dec:() => setTurnDuration(Math.min(5000,turnDuration+500)),
+                    inc:() => setTurnDuration(Math.max(1500,turnDuration-500)),
+                    display: (turnDuration/1000).toFixed(1)+"s" },
+                ].map(({ label, color, dec, inc, display }) => (
+                  <div key={label}>
+                    <label style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"11px",
+                      letterSpacing:"2px", color:"#8892a4", display:"block",
+                      marginBottom:10, textTransform:"uppercase" }}>{label}</label>
+                    <div style={{ display:"flex", alignItems:"center", gap:8 }}>
+                      <button onClick={dec} style={{ width:36, height:36, borderRadius:8,
+                        border:"1px solid rgba(255,255,255,0.1)",
+                        background:"rgba(255,255,255,0.03)", color:"#e0e4f0",
+                        fontSize:"18px", cursor:"pointer", display:"flex",
+                        alignItems:"center", justifyContent:"center" }}>−</button>
+                      <div style={{ fontFamily:"'Orbitron',sans-serif",
+                        fontSize: label==="Speed" ? "18px" : "28px",
+                        fontWeight:700, color, minWidth:36, textAlign:"center"
+                      }}>{display}</div>
+                      <button onClick={inc} style={{ width:36, height:36, borderRadius:8,
+                        border:"1px solid rgba(255,255,255,0.1)",
+                        background:"rgba(255,255,255,0.03)", color:"#e0e4f0",
+                        fontSize:"18px", cursor:"pointer", display:"flex",
+                        alignItems:"center", justifyContent:"center" }}>+</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ background:"rgba(255,255,255,0.02)", borderRadius:14,
+                border:"1px solid rgba(255,255,255,0.06)", padding:"16px 20px",
+                marginBottom:28, fontSize:"12px", color:"#8892a4", lineHeight:1.7 }}>
+                <strong style={{ color:"#e0e4f0" }}>How to play:</strong> A stimulus appears each turn.
+                If it matches the stimulus from <strong style={{ color:"#4D8DFF" }}>{nLevel}</strong> turn{nLevel>1?"s":""} ago,
+                tap the matching element button before the next turn.
+              </div>
+
+              <button onClick={startGame} style={{ width:"100%", padding:"18px", borderRadius:14,
+                border:"none", cursor:"pointer",
+                background:"linear-gradient(135deg,#4D8DFF,#00E5A0)",
+                fontFamily:"'Orbitron',sans-serif", fontSize:"16px", fontWeight:700,
+                letterSpacing:"3px", color:"#0a0e17", textTransform:"uppercase",
+                animation:"pulse 3s ease infinite" }}>
+                Begin Training
+              </button>
+            </div>
+          </div>
+        );
+      }
+
+      // ── RESULTS SCREEN ──
+      if (screen === "results") {
+        return (
+          <div style={{ minHeight:"100vh", minHeight:"100dvh", background:"#0a0e17",
+            color:"#e0e4f0", fontFamily:"'Space Mono',monospace" }}>
+            <ResultsScreen results={results} nLevel={nLevel} mode={mode}
+              onRestart={startGame} onAdjust={handleAdjust} />
+          </div>
+        );
+      }
+
+      // ── PLAYING SCREEN ──
+      const elements = currentMode.elements;
+      return (
+        <div style={{ minHeight:"100vh", minHeight:"100dvh", background:"#0a0e17",
+          color:"#e0e4f0", display:"flex", flexDirection:"column",
+          alignItems:"center", padding:"16px 16px 24px",
+          fontFamily:"'Space Mono',monospace", touchAction:"manipulation" }}>
+
+          {feedback && (
+            <div style={{ position:"fixed", top:0, left:0, right:0, bottom:0,
+              pointerEvents:"none", zIndex:100,
+              animation: feedback==="correct" ? "flashCorrect 0.4s ease" :
+                         feedback==="wrong" ? "flashWrong 0.4s ease" : "none"
+            }} />
+          )}
+
+          {isPaused && (
+            <div style={{ position:"fixed", top:0, left:0, right:0, bottom:0,
+              background:"rgba(10,14,23,0.92)", zIndex:50,
+              display:"flex", alignItems:"center", justifyContent:"center",
+              flexDirection:"column", gap:16 }}>
+              <div style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"24px",
+                fontWeight:700, color:"#4D8DFF" }}>PAUSED</div>
+              <button onClick={() => setIsPaused(false)} style={{
+                fontFamily:"'Space Mono',monospace", fontSize:"14px",
+                padding:"12px 32px", borderRadius:10, border:"2px solid #4D8DFF",
+                background:"transparent", color:"#4D8DFF", cursor:"pointer"
+              }}>Resume</button>
+            </div>
+          )}
+
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
+            width:"100%", maxWidth:400, marginBottom:12 }}>
+            <button onClick={() => { clearTimeout(timerRef.current); clearTimeout(stimTimerRef.current); setScreen("config"); }}
+              style={{ background:"rgba(255,255,255,0.05)", border:"1px solid rgba(255,255,255,0.08)",
+                borderRadius:8, padding:"6px 14px", color:"#8892a4",
+                fontSize:"12px", cursor:"pointer", fontFamily:"'Space Mono',monospace" }}>
+              ✕ Exit</button>
+            <div style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"16px",
+              fontWeight:700, color:"#4D8DFF" }}>{nLevel}-BACK</div>
+            <button onClick={() => setIsPaused(!isPaused)}
+              style={{ background:"rgba(255,255,255,0.05)", border:"1px solid rgba(255,255,255,0.08)",
+                borderRadius:8, padding:"6px 14px", color:"#8892a4",
+                fontSize:"12px", cursor:"pointer", fontFamily:"'Space Mono',monospace" }}>
+              {isPaused ? "▶ Resume" : "⏸ Pause"}</button>
+          </div>
+
+          <div style={{ width:"100%", maxWidth:400, marginBottom:16 }}>
+            <div style={{ display:"flex", justifyContent:"space-between", fontSize:"11px",
+              color:"#556", marginBottom:6 }}>
+              <span>Turn {Math.min(activeTurn+1, sequence.length)} / {sequence.length}</span>
+              <span>{activeTurn < nLevel ? "Memorize..." : `Scored: ${progress}/${totalTurns}`}</span>
+            </div>
+            <div style={{ height:4, background:"rgba(255,255,255,0.06)", borderRadius:2, overflow:"hidden" }}>
+              <div style={{ height:"100%", borderRadius:2,
+                background:"linear-gradient(90deg,#4D8DFF,#00E5A0)",
+                width:`${((activeTurn+1)/sequence.length)*100}%`,
+                transition:"width 0.3s ease" }} />
+            </div>
+          </div>
+
+          <div style={{ display:"grid", gridTemplateColumns:`repeat(${GRID_SIZE},1fr)`,
+            gap:8, width:"min(300px,80vw)", height:"min(300px,80vw)", margin:"8px 0 20px" }}>
+            {Array.from({ length: GRID_SIZE*GRID_SIZE }, (_, i) => {
+              const isActive = showStimulus && currentItem?.pos === i;
+              const cellColor = currentItem?.color || "#4D8DFF";
+              return (
+                <div key={i} style={{
+                  borderRadius:14,
+                  border:`2px solid ${isActive ? cellColor : "rgba(255,255,255,0.06)"}`,
+                  background: isActive ? cellColor : "rgba(255,255,255,0.02)",
+                  transition: isActive ? "none" : "all 0.3s ease",
+                  animation: isActive ? "stimPop 0.2s ease" : "none",
+                  boxShadow: isActive ? `0 0 30px ${cellColor}55, 0 0 60px ${cellColor}22` : "none",
+                  position:"relative", overflow:"hidden"
+                }}>
+                  {isActive && elements.includes("audio") && currentItem?.letter && (
+                    <div style={{ position:"absolute", top:"50%", left:"50%",
+                      transform:"translate(-50%,-50%)",
+                      fontFamily:"'Orbitron',sans-serif", fontSize:"32px",
+                      fontWeight:900, color:"#0a0e17", opacity:0.4
+                    }}>{currentItem.letter}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {showStimulus && elements.includes("audio") && currentItem?.letter && (
+            <div style={{ fontFamily:"'Orbitron',sans-serif", fontSize:"20px",
+              fontWeight:700, color:"#FFB800", marginBottom:8,
+              animation:"stimPop 0.2s ease" }}>
+              🔊 {currentItem.letter}
+            </div>
+          )}
+
+          {activeTurn < nLevel && (
+            <div style={{ fontFamily:"'Space Mono',monospace", fontSize:"13px",
+              color:"#FFB800", marginBottom:12, textAlign:"center",
+              padding:"8px 16px", borderRadius:10,
+              background:"rgba(255,184,0,0.08)", border:"1px solid rgba(255,184,0,0.15)"
+            }}>
+              Memorize — scoring starts in {nLevel - activeTurn} turn{nLevel-activeTurn>1?"s":""}
+            </div>
+          )}
+
+          <div style={{ display:"flex", gap:10, width:"100%", maxWidth:400,
+            justifyContent:"center", flexWrap:"wrap" }}>
+            {elements.map((el) => {
+              const active = responses.has(el);
+              const labels = { position:"Position Match", color:"Color Match", audio:"Audio Match" };
+              const icons = { position:"⊞", color:"◉", audio:"🔊" };
+              const colors = { position:"#4D8DFF", color:"#FF3B6F", audio:"#FFB800" };
+              const disabled = activeTurn < nLevel;
+              return (
+                <button key={el} onClick={() => handleMatch(el)} disabled={disabled}
+                  style={{ flex:"1 1 0", minWidth:100, padding:"16px 8px", borderRadius:14,
+                    cursor: disabled ? "default" : "pointer",
+                    border:`2px solid ${active ? colors[el] : "rgba(255,255,255,0.08)"}`,
+                    background: active ? `${colors[el]}20` : "rgba(255,255,255,0.02)",
+                    color: active ? colors[el] : disabled ? "#334" : "#8892a4",
+                    fontFamily:"'Space Mono',monospace", fontSize:"12px", fontWeight:700,
+                    textAlign:"center", transition:"all 0.15s",
+                    opacity: disabled ? 0.3 : 1,
+                    display:"flex", flexDirection:"column", alignItems:"center", gap:4
+                  }}>
+                  <span style={{ fontSize:"22px" }}>{icons[el]}</span>
+                  <span>{labels[el]}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<NBackApp />);
+  </script>
+</body>
+</html>
